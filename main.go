@@ -3,14 +3,18 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
-	"time"
+	"strings"
 
 	_ "github.com/go-sql-driver/mysql"
 	_ "github.com/lib/pq"
 )
+
+const default_config_path = "config.json";
+var config Config;
 
 type Config struct {
 	DriveName string `json:"driveName"`
@@ -19,7 +23,8 @@ type Config struct {
 	Host      string `json:"host"`
 	DBName    string `json:"dbname"`
 	Port      int    `json:"port"`
-    OutDir    string `json:"outDir"`    
+    OutDir    string `json:"outDir"`
+    Delimiter string `json:"delimiter"`    
 	Queries   []Queries `json:"queries"`
 }
 
@@ -28,7 +33,7 @@ type Queries struct {
 	Path string `json:"path"`
 }
 
-func connectDatabase(config *Config) (*sql.DB, error){
+func connectDatabase() (*sql.DB, error){
 	user := config.User;
 	password := config.Password;
 	host := config.Host;
@@ -71,6 +76,7 @@ func outputQueryResToCSV(queryName string, rows *sql.Rows, outDir string) error 
     for rows.Next() {
         rawValues := make([]interface{}, len(columns))
         scanArgs := make([]interface{}, len(columns))
+        
         for i := range rawValues {
             scanArgs[i] = &rawValues[i]
         }
@@ -83,27 +89,21 @@ func outputQueryResToCSV(queryName string, rows *sql.Rows, outDir string) error 
         record := make([]string, len(columns))
 
         for i, v := range rawValues {
-            if v == nil {
+            switch val := v.(type) {
+            case nil:
                 record[i] = "NULL"
-            } else if b, ok := v.([]byte); ok {
-                record[i] = string(b) // convert []byte to string
-            } else {
-                record[i] = fmt.Sprintf("%v", v)
+            case []byte:
+                record[i] = string(val)
+            default:
+                record[i] = fmt.Sprint(val)
             }
+        }
 
-            if len(record[i]) == 0 {
-                record[i] = "NULL";
-            }
+        line := strings.Join(record, config.Delimiter) + "\n"
+        _, err = outputFile.WriteString(line)
 
-            if i == len(columns) - 1 {
-                _, err = outputFile.WriteString(record[i] + "\n");
-            } else {
-                _, err = outputFile.WriteString(record[i] + ";");
-            }
-
-            if (err != nil) {
-                return err;
-            }
+        if err != nil {
+            return err
         }
     }
 
@@ -114,12 +114,12 @@ func outputQueryResToCSV(queryName string, rows *sql.Rows, outDir string) error 
     return nil;
 }
 
-func runQueries(queries []Queries, db *sql.DB, outDir string) (error) {
-    size := len(queries);
+func runQueries(db *sql.DB) (error) {
+    size := len(config.Queries);
 
     for i := 0; i < size; i++ {
-        fmt.Printf("Running query \"%s\" (%d/%d)...\n", queries[i].Name, i + 1, size);
-        queryFile, err := os.ReadFile(queries[i].Path);
+        fmt.Printf("Running query \"%s\" (%d/%d)...\n", config.Queries[i].Name, i + 1, size);
+        queryFile, err := os.ReadFile(config.Queries[i].Path);
 
         if (err != nil) {
             return err;
@@ -134,7 +134,7 @@ func runQueries(queries []Queries, db *sql.DB, outDir string) (error) {
         
         defer rows.Close()
 
-        err = outputQueryResToCSV(queries[i].Name, rows, outDir);
+        err = outputQueryResToCSV(config.Queries[i].Name, rows, config.OutDir);
 
         if (err != nil){
             return err;
@@ -145,17 +145,18 @@ func runQueries(queries []Queries, db *sql.DB, outDir string) (error) {
 }
 
 func main() {
+    config_path := flag.String("config", default_config_path, "Path to the configuration file");
+    flag.Parse();
+
     fmt.Println("Starting script...");
-    CONFIG_PATH := "config.json";
-    fmt.Printf("Reading configuration from %s...\n", CONFIG_PATH);
-    data, err := os.ReadFile(CONFIG_PATH);
+    fmt.Printf("Reading configuration from %s...\n", default_config_path);
+
+    data, err := os.ReadFile(*config_path);
 
     if (err != nil) {
         panic(err);
     }
 
-    fmt.Println("Parsing json...");
-    var config Config;
     err = json.Unmarshal(data, &config);
 
     if (err != nil) {
@@ -163,7 +164,7 @@ func main() {
     }
 
     fmt.Println("Connecting to databse...");
-	db, err := connectDatabase(&config);
+	db, err := connectDatabase();
     
 	if err != nil {
 		panic(err);
@@ -171,16 +172,12 @@ func main() {
 
 	defer db.Close()
 
-    db.SetConnMaxLifetime(time.Minute * 10)
-    db.SetMaxOpenConns(10)
-    db.SetMaxIdleConns(10)
-    
     fmt.Printf("Successfully connected to %s, running queries...\n", config.DBName);
-    err = runQueries(config.Queries, db, config.OutDir);
+    err = runQueries(db);
 
     if (err != nil) {
         panic(err);
     }
 
-    fmt.Printf("Queries successfully performed. Check the directory: \"%s\" for results.\n", config.OutDir);
+    fmt.Printf("Queries performed successfully. Check the directory: \"%s\" for query results.\n", config.OutDir);
 }

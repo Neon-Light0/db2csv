@@ -1,0 +1,14 @@
+{
+    "driveName": "mysql",
+    "user": "user",
+    "password": "password",
+    "host": "host.aws.com",
+    "dbname": "dbname",
+    "port": 3306,
+    "outDir": "results",
+    "delimiter": ",",
+    "queries": [
+        { "name": "query1", "path": "queries/query1.sql" },
+        { "name": "query2", "path": "queries/query2.sql" }
+    ]
+}
